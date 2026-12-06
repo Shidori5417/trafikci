@@ -5,7 +5,7 @@ use std::{fs, path::Path, time::Duration};
 use anyhow::{Context, Result};
 use trafikci_common::{ProcessKey, Traffic};
 
-use crate::model::Counters;
+use crate::model::{Counters, comm_name};
 
 pub enum Source {
     Kernel(Box<kernel::Kernel>),
@@ -48,7 +48,7 @@ impl Source {
                 if comm.last() == Some(&b'\n') {
                     comm.pop();
                 }
-                names.push(String::from_utf8_lossy(&comm).into_owned());
+                names.push(comm_name(&comm).into_owned());
             }
         }
         Ok(names)

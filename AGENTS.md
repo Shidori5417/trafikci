@@ -11,4 +11,10 @@
   gerektiğinde ELF bölümünü inceleyerek doğrulayın.
 - Değişiklikten sonra `cargo fmt --all -- --check`, `cargo build`,
   `cargo test` ve `cargo clippy --all-targets -- -D warnings` çalıştırın.
-  Yetkili canlı deneme adımları README'dedir.
+- eBPF kodunu hedefinde lint'lemek için `rustup component add clippy --toolchain nightly`
+  ile nightly Clippy'yi kurun ve aşağıdaki komutu çalıştırın. Yetkili canlı
+  deneme adımları README'dedir.
+
+  ```sh
+  cargo +nightly clippy -p trafikci-ebpf --target bpfel-unknown-none -Z build-std=core -- -D warnings
+  ```

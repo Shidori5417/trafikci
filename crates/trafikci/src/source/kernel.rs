@@ -94,7 +94,7 @@ impl Kernel {
     pub fn counters(&mut self) -> Result<Counters> {
         self.logger.flush();
         let mut out = Counters::new();
-        // Iteration can revisit keys when an LRU eviction races the snapshot.
+        // Iteration can revisit or skip keys when an LRU eviction races the snapshot.
         for key in self.counters.keys().take(MAX_PROCESSES as usize * 2) {
             let key = key.context("eBPF sayaç anahtarı okunamadı")?;
             if out.contains_key(&key) {

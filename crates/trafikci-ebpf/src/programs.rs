@@ -19,6 +19,8 @@ static TRAFFIC: LruPerCpuHashMap<ProcessKey, Traffic> =
 static UDP6_ACTIVE: HashMap<u64, u8> = HashMap::with_max_entries(MAX_PROCESSES, 0);
 
 // The loader resolves these byte offsets from the running kernel's BTF.
+// SAFETY: the three unmangled names are unique in the eBPF object and match
+// the symbols the loader overrides.
 #[unsafe(no_mangle)]
 static GROUP_LEADER_OFFSET: Global<u32> = Global::new(0);
 #[unsafe(no_mangle)]
@@ -83,6 +85,8 @@ fn record(ctx: &FExitContext, receive: bool) {
     const MSG_PEEK: i32 = 0x2;
     const MSG_ERRQUEUE: i32 = 0x2000;
 
+    // Linux 7.0's tcp_recvmsg, udp_recvmsg and udpv6_recvmsg all use the
+    // signature int (struct sock *, struct msghdr *, size_t, int flags, int *).
     if receive && ctx.arg::<i32>(3) & (MSG_PEEK | MSG_ERRQUEUE) != 0 {
         return;
     }
@@ -113,8 +117,10 @@ fn record(ctx: &FExitContext, receive: bool) {
         };
         (leader, start)
     };
+    // SAFETY: this fexit tracing context supports the helper, which takes no arguments.
+    let cgroup_id = unsafe { bpf_get_current_cgroup_id() };
     let key = ProcessKey {
-        cgroup_id: unsafe { bpf_get_current_cgroup_id() },
+        cgroup_id,
         start_boottime_ns,
         pid,
         reserved: 0,
@@ -125,7 +131,8 @@ fn record(ctx: &FExitContext, receive: bool) {
         TRAFFIC.get_ptr_mut(&key)
     });
     if let Some(counter) = counter {
-        // SAFETY: this pointer refers to the current CPU's checked map value.
+        // SAFETY: the successful lookup gives this CPU's map value for this
+        // invocation. The comm read uses a checked helper and a BTF-resolved offset.
         unsafe {
             if receive {
                 (*counter).rx_bytes = (*counter).rx_bytes.saturating_add(bytes as u64);

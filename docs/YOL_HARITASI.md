@@ -16,7 +16,8 @@
 ## Faz 3 · Trafik sınırlama
 
 - [x] TOML süreç limitleri ve süreç çalışırken devreye giren öncelik kuralları
-- [x] Saf Rust token bucket ve birim testleri
+- [x] Saf Rust token bucket mantığı ve birim testleri hazır. `trafikci` ikilisi
+  token bucket'ı henüz kullanmıyor.
 - [x] Var olan cgroup v2 dizini için isteğe bağlı, geçişe izin veren egress bağlantısı
 - [ ] Seçili PID için cgroup yaşam döngüsü ve soket cgroup üyeliği doğrulaması
 - [ ] Egress limitinin çekirdeğe aktarılması ve eşzamanlı token bucket durumu

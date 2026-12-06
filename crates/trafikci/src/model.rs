@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{HashMap, VecDeque},
     time::Duration,
 };
@@ -7,6 +8,8 @@ use serde::Serialize;
 use trafikci_common::{ProcessKey, Traffic};
 
 const IDLE_AGE: Duration = Duration::from_secs(30);
+const MAX_MISSED_SAMPLES: u64 = 3;
+const COMM_MAX_BYTES: usize = 15;
 pub const HISTORY_LEN: usize = 60;
 
 pub type Counters = HashMap<ProcessKey, Traffic>;
@@ -31,33 +34,36 @@ pub struct Process {
 
 struct Sample {
     counters: Traffic,
+    sampled_at: Duration,
+    sample_number: u64,
     last_change: Duration,
     history: VecDeque<Rates>,
 }
 
 #[derive(Default)]
 pub struct Tracker {
-    sampled_at: Option<Duration>,
+    sample_number: u64,
     previous: HashMap<ProcessKey, Sample>,
 }
 
 impl Tracker {
     pub fn update(&mut self, now: Duration, counters: Counters) -> Vec<Process> {
-        let elapsed = self.sampled_at.map(|previous| now.saturating_sub(previous));
-        self.sampled_at = Some(now);
+        self.sample_number += 1;
 
-        let mut next = HashMap::with_capacity(counters.len());
         let mut rows = Vec::new();
         for (key, counters) in counters {
-            let mut entry = self.previous.remove(&key).unwrap_or(Sample {
-                counters: Traffic::default(),
+            let entry = self.previous.entry(key).or_insert_with(|| Sample {
+                counters,
+                sampled_at: now,
+                sample_number: self.sample_number,
                 last_change: now,
                 history: VecDeque::new(),
             });
-            let rates = elapsed.map_or(Rates::default(), |elapsed| Rates {
+            let elapsed = now.saturating_sub(entry.sampled_at);
+            let rates = Rates {
                 rx: rate(counters.rx_bytes, entry.counters.rx_bytes, elapsed),
                 tx: rate(counters.tx_bytes, entry.counters.tx_bytes, elapsed),
-            });
+            };
 
             if counters.last_seen_ns != entry.counters.last_seen_ns
                 || counters.rx_bytes != entry.counters.rx_bytes
@@ -66,20 +72,17 @@ impl Tracker {
                 entry.last_change = now;
             }
             entry.counters = counters;
+            entry.sampled_at = now;
+            entry.sample_number = self.sample_number;
             if entry.history.len() == HISTORY_LEN {
                 entry.history.pop_front();
             }
             entry.history.push_back(rates);
 
             if now.saturating_sub(entry.last_change) <= IDLE_AGE {
-                let end = counters.comm.iter().position(|&b| b == 0).unwrap_or(16);
-                let comm = String::from_utf8_lossy(&counters.comm[..end])
-                    .chars()
-                    .map(|c| if c.is_control() { '�' } else { c })
-                    .collect();
                 rows.push(Process {
                     key,
-                    comm,
+                    comm: comm_name(&counters.comm).into_owned(),
                     rx_bytes: counters.rx_bytes,
                     tx_bytes: counters.tx_bytes,
                     rx_bytes_per_sec: rates.rx,
@@ -87,14 +90,33 @@ impl Tracker {
                     planned_egress_bytes_per_sec: None,
                 });
             }
-            next.insert(key, entry);
         }
-        self.previous = next;
+        // An LRU map scan can skip keys. Keep their baselines across short gaps.
+        self.previous
+            .retain(|_, entry| self.sample_number - entry.sample_number <= MAX_MISSED_SAMPLES);
         rows
     }
 
     pub fn history(&self, key: ProcessKey) -> Option<&VecDeque<Rates>> {
         self.previous.get(&key).map(|entry| &entry.history)
+    }
+}
+
+pub(crate) fn comm_name(bytes: &[u8]) -> Cow<'_, str> {
+    let bytes = &bytes[..bytes.len().min(COMM_MAX_BYTES)];
+    let end = bytes
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(bytes.len());
+    let name = String::from_utf8_lossy(&bytes[..end]);
+    if name.chars().any(char::is_control) {
+        Cow::Owned(
+            name.chars()
+                .map(|c| if c.is_control() { '�' } else { c })
+                .collect(),
+        )
+    } else {
+        name
     }
 }
 
@@ -203,8 +225,38 @@ mod tests {
         let rows = tracker.update(Duration::from_secs(1), HashMap::from([sample(10, 1, 20)]));
         assert_eq!(rows[0].rx_bytes_per_sec, 0);
         let rows = tracker.update(Duration::from_secs(2), HashMap::from([sample(10, 2, 40)]));
-        assert_eq!(rows[0].rx_bytes_per_sec, 40);
-        assert!(tracker.history(sample(10, 1, 0).0).is_none());
+        assert_eq!(rows[0].rx_bytes_per_sec, 0);
+        assert_eq!(tracker.history(sample(10, 1, 0).0).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn returning_key_uses_its_last_read_across_three_missed_samples() {
+        let mut tracker = Tracker::default();
+        tracker.update(Duration::ZERO, HashMap::from([sample(10, 1, 100)]));
+        for second in 1..=3 {
+            assert!(
+                tracker
+                    .update(Duration::from_secs(second), HashMap::new())
+                    .is_empty()
+            );
+        }
+        let rows = tracker.update(Duration::from_secs(4), HashMap::from([sample(10, 1, 180)]));
+        assert_eq!(rows[0].rx_bytes_per_sec, 20);
+        assert_eq!(tracker.history(rows[0].key).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn returning_key_after_four_misses_gets_a_new_baseline() {
+        let mut tracker = Tracker::default();
+        let initial = sample(10, 1, 100);
+        tracker.update(Duration::ZERO, HashMap::from([initial]));
+        for second in 1..=4 {
+            tracker.update(Duration::from_secs(second), HashMap::new());
+        }
+        assert!(tracker.history(initial.0).is_none());
+        let rows = tracker.update(Duration::from_secs(5), HashMap::from([sample(10, 1, 180)]));
+        assert_eq!(rows[0].rx_bytes_per_sec, 0);
+        assert_eq!(tracker.history(rows[0].key).unwrap().len(), 1);
     }
 
     #[test]

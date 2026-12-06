@@ -2,6 +2,8 @@ use std::{collections::BTreeMap, num::NonZeroU64};
 
 use serde::Deserialize;
 
+use crate::model::comm_name;
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -37,9 +39,8 @@ impl Config {
             .priority
             .iter()
             .filter(|rule| {
-                running
-                    .iter()
-                    .any(|comm| comm.eq_ignore_ascii_case(&rule.comm))
+                let name = comm_name(rule.comm.as_bytes());
+                running.iter().any(|comm| comm.eq_ignore_ascii_case(&name))
             })
             .collect();
         Policy {
@@ -55,12 +56,12 @@ impl Policy<'_> {
             .config
             .limits
             .iter()
-            .filter(|(name, _)| name.eq_ignore_ascii_case(comm))
+            .filter(|(name, _)| comm_name(name.as_bytes()).eq_ignore_ascii_case(comm))
             .map(|(_, limit)| limit.egress_bytes_per_sec.get());
         let is_priority = self
             .active
             .iter()
-            .any(|rule| comm.eq_ignore_ascii_case(&rule.comm));
+            .any(|rule| comm_name(rule.comm.as_bytes()).eq_ignore_ascii_case(comm));
         let background = self
             .active
             .iter()
@@ -105,6 +106,40 @@ mod tests {
         let policy = config.policy(&["Discord".into(), "Mumble".into()]);
         assert_eq!(policy.egress("Discord"), Some(70));
         assert_eq!(policy.egress("Mumble"), None);
+        assert_eq!(policy.egress("curl"), Some(50));
+    }
+
+    #[test]
+    fn long_config_names_match_the_truncated_comm() {
+        let config: Config = toml::from_str(
+            r#"
+            [limits.chromium-browser]
+            egress_bytes_per_sec = 70
+            [[priority]]
+            comm = "CHROMIUM-BROWSER"
+            other_egress_bytes_per_sec = 50
+        "#,
+        )
+        .unwrap();
+        let policy = config.policy(&["chromium-browse".into()]);
+        assert_eq!(policy.egress("chromium-browse"), Some(70));
+        assert_eq!(policy.egress("curl"), Some(50));
+    }
+
+    #[test]
+    fn config_names_match_comm_when_the_cut_splits_a_utf8_character() {
+        let config: Config = toml::from_str(
+            r#"
+            [limits."12345678901234ş-app"]
+            egress_bytes_per_sec = 70
+            [[priority]]
+            comm = "12345678901234ş-app"
+            other_egress_bytes_per_sec = 50
+        "#,
+        )
+        .unwrap();
+        let policy = config.policy(&["12345678901234�".into()]);
+        assert_eq!(policy.egress("12345678901234�"), Some(70));
         assert_eq!(policy.egress("curl"), Some(50));
     }
 

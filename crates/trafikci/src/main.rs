@@ -80,20 +80,21 @@ struct Monitor {
 impl Monitor {
     fn new(mut source: Source, config: Config) -> Result<Self> {
         let mut tracker = Tracker::default();
+        let start = Instant::now();
         let baseline = source.counters(Duration::ZERO)?;
         tracker.update(Duration::ZERO, baseline);
         Ok(Self {
             source,
             config,
             tracker,
-            start: Instant::now(),
+            start,
             previous: Duration::ZERO,
         })
     }
 
     fn sample(&mut self) -> Result<Snapshot> {
-        let counters = self.source.counters(self.start.elapsed())?;
         let elapsed = self.start.elapsed();
+        let counters = self.source.counters(elapsed)?;
         let interval = elapsed.saturating_sub(self.previous);
         self.previous = elapsed;
         let mut processes = self.tracker.update(elapsed, counters);

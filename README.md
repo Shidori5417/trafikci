@@ -36,6 +36,10 @@ cargo clippy --all-targets --locked -- -D warnings
 TCP/UDP fonksiyonlarının çekirdekte bulunması gerekir. Egress iskeleti için
 cgroup v2 ve cgroup BPF desteği de gerekir.
 
+Alım kancaları Linux 7.0 imzalarını esas alır. `tcp_recvmsg`, `udp_recvmsg`
+ve `udpv6_recvmsg` işlevlerinde `flags`, `sock`, `msghdr` ve `size_t` sonrasında
+gelen dördüncü parametredir. Diğer çekirdeklerde de bu parametre sırası gerekir.
+
 ## Kullanım
 
 ```sh
@@ -62,17 +66,17 @@ Planlanmış limit yoksa alanın değeri `null` olur. İlk JSON satırı bir
 
 ### Root ile canlı deneme
 
-Önce normal kullanıcıyla derleyin. Aşağıdaki ilk iki komutu **root kabuğundan**,
-proje dizininde çalıştırın. İkinci komut on saniye boyunca birer saniyelik
-örnek yazdırır.
+Önce normal kullanıcıyla derleyin ve Güvenlik bölümündeki kurulum adımını
+uygulayın. Aşağıdaki komutları **root kabuğundan** çalıştırın. İkinci komut
+on saniye boyunca birer saniyelik örnek yazdırır.
 
 ```sh
-target/debug/trafikci
-target/debug/trafikci --json --samples 10
+/usr/local/bin/trafikci
+/usr/local/bin/trafikci --json --samples 10
 ```
 
-İzleyici açıkken ayrı bir terminalde normal kullanıcı olarak bir loopback
-sunucusu başlatın. İstemciyi başka bir terminalden çalıştırın.
+İzleyici açıkken ayrı bir terminalde normal kullanıcı olarak depo kökünden
+bir loopback sunucusu başlatın. İstemciyi başka bir terminalden çalıştırın.
 
 ```sh
 python3 -m http.server 8765 --bind 127.0.0.1
@@ -90,18 +94,21 @@ Bağlama iskeletini denemek için aşağıdaki komutu root kabuğunda, yolu var 
 bir cgroup v2 diziniyle değiştirerek çalıştırın.
 
 ```sh
-target/debug/trafikci --json --once \
+/usr/local/bin/trafikci --json --once \
   --attach-cgroup /sys/fs/cgroup/YERINE_MEVCUT_DIZIN
 ```
 
 ### Limit yapılandırması
 
 Varsayılan yol `$XDG_CONFIG_HOME/trafikci/config.toml` veya
-`~/.config/trafikci/config.toml`. Root oturumundan kullanıcıya ait bir dosya
-okunacaksa `--config /mutlak/yol/config.toml` verin.
+`$HOME/.config/trafikci/config.toml`.
 [Örnek yapılandırma](docs/config.example.toml), Steam için 1.000.000 B/s egress
 limiti ve Discord çalışırken diğer süreçler için 250.000 B/s egress limiti
-planlar. `comm` eşleşmelerinde ASCII harf büyüklüğü göz ardı edilir.
+planlar. `limits` anahtarları ve `priority.comm` değerleri Linux `comm`
+alanına uyması için ilk 15 bayta kırpılır. Örneğin `chromium-browser`,
+`chromium-browse` ile eşleşir. Kırpma çok baytlı bir UTF-8 karakterinin
+ortasına denk gelirse kesik karakter `�` olarak yorumlanır. ASCII harf
+büyüklüğü göz ardı edilir.
 Birden fazla limit geçerliyse en düşük değer kullanılır. Öncelikli çalışan
 süreçler diğer öncelik kurallarının arka plan sınırından muaftır ve kendilerine
 ait açık limitler geçerli kalır. Değerler pozitif tam sayı ve bayt/saniye
@@ -131,10 +138,24 @@ toplam geçmişini kısaltabilir.
 
 ## Güvenlik
 
+Root yetkisiyle çalıştıracağınız ikiliyi normal kullanıcıların yazamadığı
+bir dizine kurun. Güvendiğiniz derleme çıktısını kurmak için aşağıdaki
+komutu depo kökünden çalıştırın.
+
+```sh
+sudo install -m 755 -o root -g root target/debug/trafikci /usr/local/bin/trafikci
+```
+
+Root oturumunda mutlak bir `$XDG_CONFIG_HOME` ayarlı değilse varsayılan
+yapılandırma yolu root hesabının `$HOME` dizinine göre çözülür. Kendi
+yapılandırmanızı kullanmak için `--config /mutlak/yol/config.toml` verin.
+
 Canlı mod sistem genelinde süreç adlarını ve trafik hacimlerini gösterebilir.
 Paket içeriği saklanmaz. Uygulama program veya harita pinlemez. Çekirdek
 bağlantıları süreç ömrüyle sınırlıdır. Cgroup seçeneği mevcut dizini kullanır,
-süreç taşımaz ve paketlere geçiş izni verir.
+süreç taşımaz ve paketlere geçiş izni verir. `--attach-cgroup` ile kök
+cgroup'a (`/sys/fs/cgroup`) bağlanmak tüm sistemin egress trafiğini
+etkileyebilir. Denemede kapsamı ilgili alt cgroup ile sınırlayın.
 
 [Lisans](LICENSE-MIT) MIT veya [Apache-2.0](LICENSE-APACHE).
 [Geliştirme planı](docs/YOL_HARITASI.md).
