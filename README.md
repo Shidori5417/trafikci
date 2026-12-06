@@ -75,20 +75,33 @@ on saniye boyunca birer saniyelik örnek yazdırır.
 /usr/local/bin/trafikci --json --samples 10
 ```
 
-İzleyici açıkken ayrı bir terminalde normal kullanıcı olarak depo kökünden
-bir loopback sunucusu başlatın. İstemciyi başka bir terminalden çalıştırın.
+İlk JSON örneğinde TCP alım ve gönderim hızlarını doğrulamak için depo
+kökünde, normal kullanıcıyla bir loopback sunucusu başlatın.
 
 ```sh
 python3 -m http.server 8765 --bind 127.0.0.1
 ```
 
+Başka bir normal kullanıcı terminalinde istekleri ölçüm boyunca tekrarlayın.
+
 ```sh
-curl --output /dev/null http://127.0.0.1:8765/Cargo.lock
+while curl --noproxy '*' --fail --silent --show-error \
+  --output /dev/null http://127.0.0.1:8765/Cargo.lock; do
+  sleep 0.2
+done
 ```
 
-Süreç tablosunda veya JSON'da `curl` için alınan ve `python3` için gönderilen
-baytları kontrol edin. Kısa ömürlü istemciler de sayaç kaydı korunduğu sürece
-örneklerde görülebilir.
+İstekler sürerken root kabuğunda tek bir üç saniyelik örnek alın.
+
+```sh
+/usr/local/bin/trafikci --json --once --interval-ms 3000
+```
+
+JSON satırında `source` değeri `ebpf` olmalı. En az bir `curl` kaydında
+`rx_bytes` ve `rx_bytes_per_sec`, sunucunun `python3` kaydında ise
+`tx_bytes` ve `tx_bytes_per_sec` sıfırdan büyük olmalı. `curl` HTTP isteğini
+gönderdiği için `tx_bytes` ve `tx_bytes_per_sec` alanları da pozitif
+olmalı. Deneme bitince istek döngüsünü ve sunucuyu Ctrl+C ile durdurun.
 
 Bağlama iskeletini denemek için aşağıdaki komutu root kabuğunda, yolu var olan
 bir cgroup v2 diziniyle değiştirerek çalıştırın.

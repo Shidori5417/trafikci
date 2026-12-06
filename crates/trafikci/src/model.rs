@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     time::Duration,
 };
 
@@ -43,21 +43,30 @@ struct Sample {
 #[derive(Default)]
 pub struct Tracker {
     sample_number: u64,
+    sampled_at: Option<Duration>,
     previous: HashMap<ProcessKey, Sample>,
+    expired: HashSet<ProcessKey>,
 }
 
 impl Tracker {
     pub fn update(&mut self, now: Duration, counters: Counters) -> Vec<Process> {
         self.sample_number += 1;
+        let previous_sample_at = self.sampled_at.replace(now);
 
         let mut rows = Vec::new();
         for (key, counters) in counters {
-            let entry = self.previous.entry(key).or_insert_with(|| Sample {
-                counters,
-                sampled_at: now,
-                sample_number: self.sample_number,
-                last_change: now,
-                history: VecDeque::new(),
+            let entry = self.previous.entry(key).or_insert_with(|| {
+                let (counters, sampled_at) = match (previous_sample_at, self.expired.remove(&key)) {
+                    (Some(sampled_at), false) => (Traffic::default(), sampled_at),
+                    _ => (counters, now),
+                };
+                Sample {
+                    counters,
+                    sampled_at,
+                    sample_number: self.sample_number,
+                    last_change: now,
+                    history: VecDeque::new(),
+                }
             });
             let elapsed = now.saturating_sub(entry.sampled_at);
             let rates = Rates {
@@ -92,8 +101,14 @@ impl Tracker {
             }
         }
         // An LRU map scan can skip keys. Keep their baselines across short gaps.
-        self.previous
-            .retain(|_, entry| self.sample_number - entry.sample_number <= MAX_MISSED_SAMPLES);
+        self.previous.retain(|key, entry| {
+            let keep = self.sample_number - entry.sample_number <= MAX_MISSED_SAMPLES;
+            if !keep {
+                // Remember the key so its old total never counts as first-interval traffic.
+                self.expired.insert(*key);
+            }
+            keep
+        });
         rows
     }
 
@@ -219,14 +234,33 @@ mod tests {
     }
 
     #[test]
+    fn first_key_after_an_empty_sample_uses_zero_for_both_counters() {
+        let mut tracker = Tracker::default();
+        tracker.update(Duration::from_secs(1), HashMap::new());
+        let (key, mut counters) = sample(10, 1, 100);
+        counters.tx_bytes = 30;
+        let rows = tracker.update(
+            Duration::from_millis(1500),
+            HashMap::from([(key, counters)]),
+        );
+        assert_eq!(rows[0].rx_bytes_per_sec, 200);
+        assert_eq!(rows[0].tx_bytes_per_sec, 60);
+        assert_eq!(
+            tracker.history(key).unwrap().back(),
+            Some(&Rates { rx: 200, tx: 60 })
+        );
+    }
+
+    #[test]
     fn resets_and_pid_reuse_do_not_subtract_an_unrelated_counter() {
         let mut tracker = Tracker::default();
         tracker.update(Duration::ZERO, HashMap::from([sample(10, 1, 100)]));
         let rows = tracker.update(Duration::from_secs(1), HashMap::from([sample(10, 1, 20)]));
         assert_eq!(rows[0].rx_bytes_per_sec, 0);
         let rows = tracker.update(Duration::from_secs(2), HashMap::from([sample(10, 2, 40)]));
-        assert_eq!(rows[0].rx_bytes_per_sec, 0);
+        assert_eq!(rows[0].rx_bytes_per_sec, 40);
         assert_eq!(tracker.history(sample(10, 1, 0).0).unwrap().len(), 2);
+        assert_eq!(tracker.history(rows[0].key).unwrap().len(), 1);
     }
 
     #[test]
