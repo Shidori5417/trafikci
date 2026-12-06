@@ -98,6 +98,8 @@ impl Monitor {
         let interval = elapsed.saturating_sub(self.previous);
         self.previous = elapsed;
         let mut processes = self.tracker.update(elapsed, counters);
+        self.tracker
+            .prune_expired(|key| self.source.can_forget(key));
         if !processes.is_empty() {
             let running = if self.config.has_priorities() {
                 self.source.running_names()?

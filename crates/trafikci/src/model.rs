@@ -5,10 +5,13 @@ use std::{
 };
 
 use serde::Serialize;
-use trafikci_common::{ProcessKey, Traffic};
+use trafikci_common::{MAX_PROCESSES, ProcessKey, Traffic};
 
 const IDLE_AGE: Duration = Duration::from_secs(30);
 const MAX_MISSED_SAMPLES: u64 = 3;
+const EXPIRED_PRUNE_INTERVAL: u64 = 60;
+// Leave room for twice the kernel LRU capacity to absorb churn between scans.
+const MAX_EXPIRED_KEYS: usize = 2 * MAX_PROCESSES as usize;
 const COMM_MAX_BYTES: usize = 15;
 pub const HISTORY_LEN: usize = 60;
 
@@ -46,6 +49,7 @@ pub struct Tracker {
     sampled_at: Option<Duration>,
     previous: HashMap<ProcessKey, Sample>,
     expired: HashSet<ProcessKey>,
+    expired_order: VecDeque<ProcessKey>,
 }
 
 impl Tracker {
@@ -100,16 +104,39 @@ impl Tracker {
                 });
             }
         }
+        // Drop queue entries for keys that returned before adding newly expired keys.
+        if self.expired_order.len() != self.expired.len() {
+            self.expired_order.retain(|key| self.expired.contains(key));
+        }
+
         // An LRU map scan can skip keys. Keep their baselines across short gaps.
         self.previous.retain(|key, entry| {
             let keep = self.sample_number - entry.sample_number <= MAX_MISSED_SAMPLES;
             if !keep {
-                // Remember the key so its old total never counts as first-interval traffic.
+                // If a key evicted by the cap returns, it is treated as first seen.
+                if self.expired.len() == MAX_EXPIRED_KEYS {
+                    let oldest = self.expired_order.pop_front().unwrap();
+                    self.expired.remove(&oldest);
+                }
                 self.expired.insert(*key);
+                self.expired_order.push_back(*key);
             }
             keep
         });
         rows
+    }
+
+    pub fn prune_expired(&mut self, mut can_forget: impl FnMut(&ProcessKey) -> bool) {
+        if self.sample_number.is_multiple_of(EXPIRED_PRUNE_INTERVAL) {
+            self.expired_order.retain(|key| {
+                if can_forget(key) {
+                    self.expired.remove(key);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
     }
 
     pub fn history(&self, key: ProcessKey) -> Option<&VecDeque<Rates>> {
@@ -291,6 +318,67 @@ mod tests {
         let rows = tracker.update(Duration::from_secs(5), HashMap::from([sample(10, 1, 180)]));
         assert_eq!(rows[0].rx_bytes_per_sec, 0);
         assert_eq!(tracker.history(rows[0].key).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn periodic_prune_forgets_only_obsolete_identities() {
+        let mut tracker = Tracker::default();
+        let dead = sample(10, 1, 100);
+        let live = sample(10, 2, 100);
+        tracker.update(Duration::ZERO, HashMap::from([dead, live]));
+        for second in 1..EXPIRED_PRUNE_INTERVAL - 1 {
+            tracker.update(Duration::from_secs(second), HashMap::new());
+            tracker.prune_expired(|_| panic!("pruned before the interval elapsed"));
+        }
+        assert_eq!(tracker.expired.len(), 2);
+
+        tracker.update(
+            Duration::from_secs(EXPIRED_PRUNE_INTERVAL - 1),
+            HashMap::new(),
+        );
+        tracker.prune_expired(|key| *key == dead.0);
+        assert_eq!(tracker.expired, HashSet::from([live.0]));
+        assert_eq!(tracker.expired_order, [live.0]);
+        let rows = tracker.update(
+            Duration::from_secs(EXPIRED_PRUNE_INTERVAL),
+            HashMap::from([live]),
+        );
+        assert_eq!(rows[0].rx_bytes_per_sec, 0);
+    }
+
+    #[test]
+    fn expired_key_limit_evicts_oldest_and_requeues_returning_keys() {
+        let mut tracker = Tracker::default();
+        let oldest = sample(1, 1, 100);
+        let next = sample(2, 1, 100);
+        tracker.update(Duration::ZERO, HashMap::from([oldest]));
+        tracker.update(Duration::from_secs(1), HashMap::from([next]));
+        tracker.update(
+            Duration::from_secs(2),
+            (3..=MAX_EXPIRED_KEYS as u32 + 1)
+                .map(|pid| sample(pid, 1, 100))
+                .collect(),
+        );
+        for second in 3..=6 {
+            tracker.update(Duration::from_secs(second), HashMap::new());
+        }
+        assert_eq!(tracker.expired.len(), MAX_EXPIRED_KEYS);
+        assert_eq!(tracker.expired_order.len(), MAX_EXPIRED_KEYS);
+        assert!(!tracker.expired.contains(&oldest.0));
+        assert_eq!(tracker.expired_order.front(), Some(&next.0));
+
+        let rows = tracker.update(Duration::from_secs(7), HashMap::from([next]));
+        assert_eq!(rows[0].rx_bytes_per_sec, 0);
+        assert_eq!(tracker.expired_order.len(), MAX_EXPIRED_KEYS - 1);
+        for second in 8..=11 {
+            tracker.update(Duration::from_secs(second), HashMap::new());
+        }
+        assert_eq!(tracker.expired.len(), MAX_EXPIRED_KEYS);
+        assert_eq!(tracker.expired_order.len(), MAX_EXPIRED_KEYS);
+        assert_eq!(tracker.expired_order.back(), Some(&next.0));
+
+        let rows = tracker.update(Duration::from_secs(12), HashMap::from([oldest]));
+        assert_eq!(rows[0].rx_bytes_per_sec, 100);
     }
 
     #[test]

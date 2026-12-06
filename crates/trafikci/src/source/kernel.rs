@@ -1,5 +1,6 @@
 use std::{
     fs::{self, File},
+    io,
     mem::MaybeUninit,
     os::fd::AsRawFd,
     path::Path,
@@ -24,6 +25,7 @@ pub struct Kernel {
     _bpf: Ebpf,
     counters: PerCpuHashMap<MapData, ProcessKey, Traffic>,
     logger: EbpfLogger<&'static dyn log::Log>,
+    proc_clock_ticks: Option<u64>,
 }
 
 impl Kernel {
@@ -88,6 +90,7 @@ impl Kernel {
             _bpf: bpf,
             counters,
             logger,
+            proc_clock_ticks: host_proc_clock_ticks(),
         })
     }
 
@@ -118,6 +121,61 @@ impl Kernel {
         }
         Ok(out)
     }
+
+    pub fn can_forget(&self, key: &ProcessKey) -> bool {
+        // Exiting does not delete the LRU entry. A skipped counter may still return.
+        self.proc_clock_ticks
+            .is_some_and(|ticks| process_has_exited(key, ticks))
+            && matches!(self.counters.get(key, 0), Err(MapError::KeyNotFound))
+    }
+}
+
+fn host_proc_clock_ticks() -> Option<u64> {
+    // eBPF supplies host PIDs and unadjusted boot times. These inode numbers
+    // identify Linux's initial PID and time namespaces.
+    if fs::read_link("/proc/self/ns/pid").ok()? != Path::new("pid:[4026531836]")
+        || fs::read_link("/proc/self/ns/time").ok()? != Path::new("time:[4026531834]")
+    {
+        return None;
+    }
+    // SAFETY: sysconf takes no pointers, and _SC_CLK_TCK is a valid query.
+    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    (ticks > 0).then_some(ticks as u64)
+}
+
+fn process_has_exited(key: &ProcessKey, ticks_per_second: u64) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(key.pid) else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    match fs::read(format!("/proc/{pid}/stat")) {
+        Ok(stat) => proc_start_ticks(&stat).is_some_and(|start_ticks| {
+            // Compare in ticks because procfs truncates the nanosecond timestamp.
+            let key_ticks =
+                u128::from(key.start_boottime_ns) * u128::from(ticks_per_second) / 1_000_000_000;
+            u128::from(start_ticks) != key_ticks
+        }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // A hidepid mount can also return ENOENT for a live process.
+            // SAFETY: pid is positive and signal 0 only checks existence and permissions.
+            (unsafe { libc::kill(pid, 0) } == -1)
+                && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        }
+        Err(_) => false,
+    }
+}
+
+fn proc_start_ticks(stat: &[u8]) -> Option<u64> {
+    // comm can contain spaces, closing parentheses, or non-UTF-8 bytes.
+    let comm_end = stat.iter().rposition(|&byte| byte == b')')?;
+    std::str::from_utf8(&stat[comm_end + 1..])
+        .ok()?
+        .split_ascii_whitespace()
+        .nth(22 - 3)?
+        .parse()
+        .ok()
 }
 
 fn attach_exit(bpf: &mut Ebpf, btf: &Btf, program: &str, function: &str) -> Result<()> {
@@ -216,4 +274,16 @@ fn task_offsets(bytes: &[u8]) -> Result<[(&'static str, u32); 3]> {
         ),
         ("COMM_OFFSET", field("comm", 16)?),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::proc_start_ticks;
+
+    #[test]
+    fn parses_proc_start_ticks_after_an_arbitrary_comm() {
+        let stat = b"42 (a) b\n\xff) R 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 12345 24";
+        assert_eq!(proc_start_ticks(stat), Some(12345));
+        assert_eq!(proc_start_ticks(b"42 (truncated) R 1 2"), None);
+    }
 }

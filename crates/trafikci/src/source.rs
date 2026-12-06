@@ -34,6 +34,13 @@ impl Source {
         }
     }
 
+    pub fn can_forget(&self, key: &ProcessKey) -> bool {
+        match self {
+            Self::Kernel(kernel) => kernel.can_forget(key),
+            Self::Demo => false,
+        }
+    }
+
     pub fn running_names(&self) -> Result<Vec<String>> {
         if matches!(self, Self::Demo) {
             return Ok(vec!["Firefox".into(), "Discord".into(), "steam".into()]);
