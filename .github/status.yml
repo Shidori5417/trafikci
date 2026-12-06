@@ -1,0 +1,10 @@
+# Read by github.com/Shidori5417 (profile README) and the portfolio site.
+# Edit when the project's state changes; no need to touch it otherwise.
+# status: active | prototype | released | maintenance | paused | archived
+status: prototype
+focus:
+  en: "New: per-process network monitor on eBPF (Aya) with a TUI; rate limiting is still a skeleton."
+  tr: "Yeni: eBPF (Aya) tabanlı süreç bazlı ağ izleyici ve TUI; hız sınırlama henüz iskelet."
+note:
+  en: "Counters and TUI work; traffic shaping (phase 3) is not implemented yet."
+  tr: "Sayaçlar ve TUI çalışıyor; trafik şekillendirme (faz 3) henüz yok."
