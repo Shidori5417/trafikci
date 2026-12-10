@@ -97,6 +97,7 @@ impl Kernel {
     pub fn counters(&mut self) -> Result<Counters> {
         self.logger.flush();
         let mut out = Counters::new();
+        let mut evictions = 0;
         // Iteration can revisit or skip keys when an LRU eviction races the snapshot.
         for key in self.counters.keys().take(MAX_PROCESSES as usize * 2) {
             let key = key.context("eBPF sayaç anahtarı okunamadı")?;
@@ -105,7 +106,10 @@ impl Kernel {
             }
             let values = match self.counters.get(&key, 0) {
                 Ok(values) => values,
-                Err(MapError::KeyNotFound) => continue,
+                Err(MapError::KeyNotFound) => {
+                    evictions += 1;
+                    continue;
+                }
                 Err(error) => return Err(error).context("eBPF sayacı okunamadı"),
             };
             let mut sum = Traffic::default();
@@ -118,6 +122,9 @@ impl Kernel {
                 }
             }
             out.insert(key, sum);
+        }
+        if evictions != 0 {
+            log::debug!("Örnekleme sırasında kaybolan eBPF sayaç girdileri: {evictions}");
         }
         Ok(out)
     }
