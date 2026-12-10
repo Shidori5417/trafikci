@@ -147,7 +147,12 @@ toplamlara dahil edilmez. `MSG_TRUNC` kullanan UDP alımında çağrı datagram�
 uzunluğunu döndürebilir. Çekirdekte bu fonksiyonları atlayan yollar ölçüm dışında
 kalır. Sayaçlar süreçlere çekirdekteki çağrı bağlamına göre atanır. 30 saniye
 hareketsiz kalan satırlar gizlenir. Yoğun süreç değişimlerinde LRU tahliyesi
-toplam geçmişini kısaltabilir.
+toplam geçmişini kısaltabilir. Okuma sırasında süreç girdileri haritadan
+atılırsa bazı süreçler örneklemede görünmeyebilir. Tek bir örnekte satırın
+kaybolması, sürecin kapandığını veya o aralıkta trafik üretmediğini göstermez.
+Bu örneklemeler kesin trafik muhasebesi için uygun değildir. `RUST_LOG=debug` ve `--json`
+ile çekirdek okuması sırasında doğrudan tespit edilen eksik girdiler günlüğe
+yazılır.
 
 ## Güvenlik
 
