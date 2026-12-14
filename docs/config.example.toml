@@ -1,3 +1,5 @@
+# Not: Bu değerler şimdilik yalnızca planlanır ve TUI/JSON'da gösterilir;
+# paketlere hız sınırı henüz uygulanmıyor.
 [limits.steam]
 egress_bytes_per_sec = 1_000_000
 
