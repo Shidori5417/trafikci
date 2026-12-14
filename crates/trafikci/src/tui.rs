@@ -257,6 +257,18 @@ fn draw(frame: &mut Frame<'_>, view: &mut View, snapshot: &Snapshot, tracker: &T
     }
 }
 
+/// Seçili süreç başlığındaki planlanan egress etiketi. Paketlere hız sınırı henüz
+/// uygulanmadığı için etiket bunu açıkça belirtir; kullanıcı trafiğin kısıtlandığını
+/// varsaymamalıdır.
+fn planned_egress_label(rate: Option<u64>) -> String {
+    rate.map_or_else(String::new, |rate| {
+        format!(
+            " · planlanan egress {}/s (uygulanmıyor)",
+            format_bytes(rate.into())
+        )
+    })
+}
+
 fn render_detail(
     frame: &mut Frame<'_>,
     detail: Rect,
@@ -272,11 +284,7 @@ fn render_detail(
     let Some(row) = selected else {
         return;
     };
-    let limit = row
-        .planned_egress_bytes_per_sec
-        .map_or_else(String::new, |rate| {
-            format!(" · planlanan egress {}/s", format_bytes(rate.into()))
-        });
+    let limit = planned_egress_label(row.planned_egress_bytes_per_sec);
     let title = format!(
         " {} · PID {} · cgroup {}{} ",
         row.comm, row.key.pid, row.key.cgroup_id, limit
@@ -357,6 +365,14 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     use super::*;
+
+    #[test]
+    fn planned_egress_label_says_it_is_not_enforced() {
+        assert_eq!(planned_egress_label(None), "");
+        let label = planned_egress_label(Some(250_000));
+        assert!(label.contains("planlanan egress"), "{label}");
+        assert!(label.contains("uygulanmıyor"), "{label}");
+    }
 
     #[test]
     fn filtering_and_help_render_on_the_normal_draw_path() {

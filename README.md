@@ -111,7 +111,7 @@ bir cgroup v2 diziniyle değiştirerek çalıştırın.
   --attach-cgroup /sys/fs/cgroup/YERINE_MEVCUT_DIZIN
 ```
 
-### Limit yapılandırması
+### Planlanan limit yapılandırması
 
 Varsayılan yol `$XDG_CONFIG_HOME/trafikci/config.toml` veya
 `$HOME/.config/trafikci/config.toml`.
@@ -125,7 +125,8 @@ büyüklüğü göz ardı edilir.
 Birden fazla limit geçerliyse en düşük değer kullanılır. Öncelikli çalışan
 süreçler diğer öncelik kurallarının arka plan sınırından muaftır ve kendilerine
 ait açık limitler geçerli kalır. Değerler pozitif tam sayı ve bayt/saniye
-cinsindendir. Planlanan limitler JSON'da ve seçili süreç panelinde görünür.
+cinsindendir. Planlanan limitler JSON'da ve seçili süreç panelinde "planlanan
+egress ... (uygulanmıyor)" olarak görünür; paketlere hız sınırı henüz uygulanmaz.
 
 ## Mimari
 
